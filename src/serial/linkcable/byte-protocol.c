@@ -96,6 +96,7 @@ static const u8 crc_table[256] = {
 };
 
 static INLINE u32 checksum(struct Packet packet) {
+    packet.checksum = 0;
     const u8 *data = (const u8 *) &packet;
 
     u32 crc = 0;
