@@ -22,8 +22,8 @@
 #define SERIAL_CONTROL *((vu16 *) 0x04000128)
 #define SERIAL_MODE    *((vu16 *) 0x04000134)
 
-#define SERIAL_DATA ((struct Packet *) 0x04000120)
-#define SERIAL_SEND ((struct Packet *) 0x0400012a)
+#define SERIAL_DATA ((struct Frame *) 0x04000120)
+#define SERIAL_SEND ((struct Frame *) 0x0400012a)
 
 #define SLAVE_BIT BIT(2)
 #define READY_BIT BIT(3)
@@ -34,10 +34,10 @@
 // - handle communication errors and disconnections
 
 // ================================================================== //
-//                               Packet                               //
+//                               Frame                                //
 // ================================================================== //
 
-struct Packet {
+struct Frame {
     u8 invalid   : 1;
     u8 checksum  : 4;
 
@@ -47,7 +47,7 @@ struct Packet {
     u8 payload;
 };
 
-static_assert(sizeof(struct Packet) == 2, "sizeof(struct Packet) != 2");
+static_assert(sizeof(struct Frame) == 2, "sizeof(struct Frame) != 2");
 
 // ================================================================== //
 //                            CRC Checksum                            //
@@ -95,12 +95,12 @@ static const u8 crc_table[256] = {
     0x0e, 0x09, 0x00, 0x07, 0x0b, 0x0c, 0x05, 0x02
 };
 
-static INLINE u32 checksum(struct Packet packet) {
-    packet.checksum = 0;
-    const u8 *data = (const u8 *) &packet;
+static INLINE u32 checksum(struct Frame frame) {
+    frame.checksum = 0;
+    const u8 *data = (const u8 *) &frame;
 
     u32 crc = 0;
-    for(u32 i = 0; i < sizeof(struct Packet); i++) {
+    for(u32 i = 0; i < sizeof(struct Frame); i++) {
         u32 index = data[i] ^ (crc & 0xff);
         crc = (crc >> 8) ^ crc_table[index];
     }
@@ -117,15 +117,15 @@ SBSS_SECTION
 struct Queue {
     u32 head;
     u32 tail;
-    struct Packet packets[QUEUE_SIZE];
+    struct Frame items[QUEUE_SIZE];
 } outgoing, incoming[3];
 
 static INLINE u32 queue_next_index(u32 index) {
     return (index + 1) % QUEUE_SIZE;
 }
 
-static INLINE void enqueue(struct Queue *queue, struct Packet packet) {
-    queue->packets[queue->head] = packet;
+static INLINE void enqueue(struct Queue *queue, struct Frame frame) {
+    queue->items[queue->head] = frame;
     queue->head = queue_next_index(queue->head);
 
     // if queue overflowed, discard the oldest item
@@ -133,14 +133,14 @@ static INLINE void enqueue(struct Queue *queue, struct Packet packet) {
         queue->tail = queue_next_index(queue->tail);
 }
 
-static INLINE struct Packet dequeue(struct Queue *queue) {
-    // if queue is empty, return an invalid packet
+static INLINE struct Frame dequeue(struct Queue *queue) {
+    // if queue is empty, return an invalid frame
     if(queue->head == queue->tail)
-        return (struct Packet) { .invalid = 1 };
+        return (struct Frame) { .invalid = 1 };
 
-    struct Packet packet = queue->packets[queue->tail];
+    struct Frame frame = queue->items[queue->tail];
     queue->tail = queue_next_index(queue->tail);
-    return packet;
+    return frame;
 }
 
 static INLINE bool queue_empty(struct Queue *queue) {
@@ -165,18 +165,18 @@ static void serial_isr(void) {
 
     #pragma GCC unroll 0
     for(i32 i = 0; i < 4; i++) {
-        // ignore device's own packets
+        // ignore device's own frames
         if(i == id)
             continue;
 
-        struct Packet packet = SERIAL_DATA[i];
-        if(packet.invalid)
+        struct Frame frame = SERIAL_DATA[i];
+        if(frame.invalid)
             continue;
 
-        // if packet is addressed to this device, enqueue it
-        if(packet.dest == id || packet.broadcast) {
+        // if frame is addressed to this device, enqueue it
+        if(frame.dest == id || frame.broadcast) {
             const i32 index = i - (i > id);
-            enqueue(&incoming[index], packet);
+            enqueue(&incoming[index], frame);
         }
     }
 }
@@ -190,8 +190,8 @@ static void timer2_isr(void) {
 
 THUMB
 static void byte_protocol_init(void) {
-    // prevent accidentally sending a packet on connection
-    *SERIAL_SEND = (struct Packet) { .invalid = 1 };
+    // prevent accidentally sending a frame on connection
+    *SERIAL_SEND = (struct Frame) { .invalid = 1 };
 
     // enable serial interrupt
     interrupt_toggle(IRQ_SERIAL, true);
@@ -219,13 +219,13 @@ static i32 byte_protocol_send(i32 dest, const void *buffer, u32 n) {
 
     i32 count = 0;
     while(count < n && !queue_full(&outgoing)) {
-        struct Packet packet = {
+        struct Frame frame = {
             .dest      = dest,
             .broadcast = (dest < 0),
             .payload   = ((u8 *) buffer)[count++]
         };
-        packet.checksum = checksum(packet);
-        enqueue(&outgoing, packet);
+        frame.checksum = checksum(frame);
+        enqueue(&outgoing, frame);
     }
 
     interrupt_mask(IRQ_SERIAL, false); // exit critical section
@@ -238,9 +238,9 @@ static NO_INLINE i32 receive(struct Queue *queue, void *buffer, u32 n) {
 
     i32 count = 0;
     while(count < n && !queue_empty(queue)) {
-        struct Packet packet = dequeue(queue);
-        if(packet.checksum == checksum(packet))
-            ((u8 *) buffer)[count++] = packet.payload;
+        struct Frame frame = dequeue(queue);
+        if(frame.checksum == checksum(frame))
+            ((u8 *) buffer)[count++] = frame.payload;
     }
 
     interrupt_mask(IRQ_SERIAL, false); // exit critical section
